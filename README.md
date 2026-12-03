@@ -1,92 +1,80 @@
-# Font Downloader
+# Analyze Any Font
 
-A powerful web tool to discover, inspect, and download fonts from any website. Simply enter a URL to extract all fonts used on the page, preview them live, view their CSS properties, and find legal alternatives.
+Find the fonts on any website. Paste a link to see each font, where it's used, who serves it, and free fonts on Google Fonts that look alike. Keep the ones you like in a library with your own notes.
 
-## ⚠️ Important Legal Disclaimer
+## What it does
 
-**This tool is a developer utility for inspection and research purposes.**
+- **Reads the whole page.** Follows linked stylesheets, `@import` chains, `<style>` blocks and preloaded font files, then groups every `@font-face` rule into families with their weights, styles and formats.
+- **Shows where each font is used.** Body text, headings, interface or code, worked out from the CSS selectors that use it. Fonts the page asks for without loading a file are listed separately.
+- **Knows who serves it.** Google Fonts, Adobe Fonts, Bunny Fonts, Fontshare, Fontsource, Font Awesome, Monotype, Hoefler&Co., Typotheque, site builders like Webflow, Framer and Shopify, or the site itself.
+- **Lets you try it out.** Type your own preview text, change the size, move variable axes, switch OpenType features on and off, browse every glyph and see the vertical metrics drawn to scale.
+- **Finds free alternatives.** Measures the letter shapes (width, x-height, weight, contrast, roundness, serifs) and compares them with about 1,600 Google Fonts families. Overlay mode draws the original under the alternative so you can see the difference.
+- **Opens font files too.** Pick a font file on your device to inspect it and find free alternatives the same way.
+- **Keeps a library.** Save fonts with a note, search and sort them, and export or import the whole library as a JSON file. Everything stays in your browser.
 
-Respect Licenses: Many web fonts are licensed software. Identifying or downloading a font does not grant you a license to use it. You are responsible for ensuring you have the appropriate rights or licenses for any font you reuse.
+## Built for phones first
 
-## Features
+The interface starts from a phone screen and grows into a two column layout on larger screens. Font details open in a bottom sheet you can drag between heights or pull down to close, and the Back button closes it. Library cards can be swiped away, with Undo. The app can be installed to the home screen, and on Android a link shared to it from another app opens straight into an analysis.
 
-- 🔍 **Extract Fonts:** Analyze any website URL to discover all used fonts.
-- 📱 **Fully Responsive:** Optimized mobile experience and a robust Masonry grid layout for desktop.
-- 🌓 **Dark & Light Mode:** Seamless theme switching with system preference detection.
-- 👀 **Live Preview:** Type custom text to preview fonts instantly.
-- 💻 **CSS Inspector:** View and copy the `@font-face` CSS code for any font.
-- 🧹 **Smart Filtering:** Toggle "Remove Duplicates" to clean up the font list.
-- 📥 **Direct Download:** Download WOFF, WOFF2, TTF, and OTF files (with legal consent verification).
-- ✅ **Find Alternatives:** Get free Google Fonts suggestions similar to extracted fonts.
+Browser permissions are optional everywhere. If the browser blocks clipboard access, the app explains how to paste by hand. If sharing isn't available, the link is copied instead. If local storage is blocked, the app still works and says that saved fonts won't last. It tells you when you go offline.
 
-## Tech Stack
+## Font files and licenses
 
-- **Framework:** Next.js 15 (App Router)
-- **Language:** TypeScript
-- **Styling:** Tailwind CSS v4
-- **Animations:** Motion (formerly Framer Motion)
-- **Font Loading:** Next.js Font Optimization
+Analyze Any Font shows fonts for reference only. It doesn't offer font files for download.
 
-## Getting Started
+Font files belong to their owners. Finding a font with this tool doesn't give you a license to use it. Check the license before you use a font in your own work. The app shows the license text and links that a font file includes, when it has them.
 
-### Prerequisites
+## Running it locally
 
-- Node.js 18+ installed
-- npm, yarn, pnpm, or bun package manager
+You need Node.js 20.18.1 or newer.
 
-### Installation
+```bash
+npm install
+npm run dev
+```
 
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/shoryabansalgithub/font-stealer.git
-   cd font-stealer
-   ```
+Then open http://localhost:3000.
 
-2. Install dependencies:
-   ```bash
-   npm install
-   # or
-   yarn install
-   # or
-   pnpm install
-   # or
-   bun install
-   ```
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Starts the development server |
+| `npm run build` | Builds for production |
+| `npm start` | Runs the production build |
+| `npm test` | Runs the tests |
+| `npm run lint` | Checks the code with ESLint |
+| `npm run typecheck` | Checks types with TypeScript |
+| `npm run build:features` | Rebuilds the Google Fonts measurements in `data/font-features.json` |
+| `npm run gen:icons` | Redraws the app icons and the social preview image |
+| `npm run gen:squircle` | Regenerates the rounded corner styles in `app/squircle.css` |
 
-3. Run the development server:
-   ```bash
-   npm run dev
-   # or
-   yarn dev
-   # or
-   pnpm dev
-   # or
-   bun dev
-   ```
+### Settings
 
-4. Open [http://localhost:3000](http://localhost:3000) in your browser.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `NEXT_PUBLIC_SITE_URL` | `https://analyze-any-font.vercel.app` | Public address of the site, used for social previews |
+| `ALLOW_PRIVATE_NETWORKS` | not set | Set to `true` to analyze sites on your own network during development. Ignored in production. |
 
-## API Routes
+### Deploying
 
-- `/api/extract` - POST endpoint to extract fonts from a given URL.
-- `/api/font` - GET endpoint to fetch and serve font files securely.
-- `/api/match` - POST endpoint to find similar free/open-source font alternatives.
+Any host that runs Node.js works, including Vercel, or a server running `npm run build` and `npm start`. The API routes need the Node.js runtime because they use Node's DNS and network APIs, so edge runtimes such as Cloudflare Workers won't work. No headless browser is needed, and the font database is bundled into the build.
 
-## Supported Font Formats
+Caches and rate limits live in memory, so each server instance keeps its own.
 
-- WOFF (Web Open Font Format)
-- WOFF2 (Web Open Font Format 2)
-- TTF (TrueType Font)
-- OTF (OpenType Font)
+## How it works
 
-## License
+The browser sends the link to `/api/analyze`, which streams progress back as it goes, so the screen can show each step. The server fetches the page and its stylesheets, parses them with css-tree and htmlparser2, and returns the font families it found.
 
-MIT License - See LICENSE file for details.
+Every outbound request checks the address it connects to, so links that point to private or local networks are refused, even after redirects or DNS changes. Requests are rate limited per visitor, responses have size and time limits, and results are kept in memory for a few minutes so repeat visits are quick.
 
-## Contributing
+Font previews load through `/api/font`, which only passes on real font files, checked by their file signature. `/api/inspect` reads a font's names, license, metrics, axes, features and character set with fontkit. `/api/alternatives` measures the font and ranks the closest Google Fonts families.
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+| Route | Method | Purpose |
+| --- | --- | --- |
+| `/api/analyze` | POST | Finds the fonts on a page. Streams newline delimited JSON. |
+| `/api/font` | GET | Fetches a font file for previews |
+| `/api/inspect` | GET, POST | Reads a font file's details. POST takes the file as the request body. |
+| `/api/alternatives` | GET, POST | Ranks similar free fonts. POST takes the file as the request body. |
 
-## Disclaimer
+## Tech
 
-This tool is intended for educational and development purposes only. Users must comply with font licensing agreements and copyright laws. The creators of this tool are not responsible for any misuse or copyright infringement by users.
+Next.js 16 with the App Router, React 19 with the React Compiler, TypeScript, Tailwind CSS 4, Motion, fontkit and Vitest.

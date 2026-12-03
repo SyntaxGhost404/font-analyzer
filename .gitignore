@@ -39,8 +39,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 
-# build script progress
-scripts/progress.json
+# font database build progress
+data/.font-features-progress.json
+
 next-env.d.ts
 
 # agents
@@ -48,5 +49,3 @@ next-env.d.ts
 .agents/
 .gemini/
 
-.vercel
-.env*.local
