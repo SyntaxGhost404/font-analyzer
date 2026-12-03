@@ -1,87 +1,57 @@
-import type { Metadata } from "next";
-import { Inter, Manrope, Geist } from "next/font/google";
-import { Analytics } from "@vercel/analytics/next";
-import { ThemeProvider } from "./context/ThemeContext";
-import { SavedFontsProvider } from "./context/SavedFontsContext";
-import "./globals.css";
+import type { Metadata, Viewport } from 'next';
+import { Fragment_Mono, Schibsted_Grotesk } from 'next/font/google';
+import { Analytics } from '@vercel/analytics/next';
+import { AppShell } from '@/components/shell/AppShell';
+import './globals.css';
 
-const inter = Inter({
-  variable: "--font-inter",
-  subsets: ["latin"],
-  display: "swap",
-});
+const ui = Schibsted_Grotesk({ subsets: ['latin', 'latin-ext'], variable: '--font-ui', display: 'swap' });
+const code = Fragment_Mono({ weight: '400', subsets: ['latin', 'latin-ext'], variable: '--font-code', display: 'swap' });
 
-const manrope = Manrope({
-  variable: "--font-manrope",
-  subsets: ["latin"],
-  display: "swap",
-});
-
-const geist = Geist({
-  variable: "--font-geist",
-  subsets: ["latin"],
-  display: "swap",
-});
+const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://analyze-any-font.vercel.app';
 
 export const metadata: Metadata = {
-  title: "Analyze Any Font - Extract Fonts from Any Website",
-  description: "Discover and analyze fonts from any website. Just enter a URL and get instant access to all the fonts used.",
+  metadataBase: new URL(siteUrl),
+  title: {
+    default: 'Analyze Any Font',
+    template: '%s · Analyze Any Font',
+  },
+  description: 'See which fonts a website uses, preview them, and find free alternatives on Google Fonts.',
+  applicationName: 'Analyze Any Font',
+  appleWebApp: { capable: true, title: 'Fonts', statusBarStyle: 'default' },
+  formatDetection: { telephone: false, email: false, address: false },
   openGraph: {
-    title: "Analyze Any Font",
-    description: "Extract and analyze fonts from any website instantly.",
-    images: [
-      {
-        url: "/og-image.png",
-        width: 1200,
-        height: 630,
-        alt: "Analyze Any Font OG Image",
-      },
-    ],
+    type: 'website',
+    title: 'Analyze Any Font',
+    description: 'See which fonts a website uses, preview them, and find free alternatives.',
+    siteName: 'Analyze Any Font',
   },
-  twitter: {
-    card: "summary_large_image",
-    title: "Analyze Any Font",
-    description: "Extract and analyze fonts from any website instantly.",
-    images: ["/og-image.png"],
-  },
-  icons: {
-    icon: "/logo.png",
-  },
+  twitter: { card: 'summary_large_image' },
 };
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
-  // Script to initialize theme based on localStorage or system preference.
-  const themeScript = `
-    (function() {
-      try {
-        var localTheme = localStorage.getItem('theme');
-        var supportDarkMode = window.matchMedia('(prefers-color-scheme: dark)').matches;
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+  interactiveWidget: 'resizes-content',
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#f7f7f7' },
+    { media: '(prefers-color-scheme: dark)', color: '#0a0a0a' },
+  ],
+};
 
-        if (localTheme === 'dark' || ((!localTheme || localTheme === 'system') && supportDarkMode)) {
-          document.documentElement.classList.add('dark');
-        } else {
-          document.documentElement.classList.remove('dark');
-        }
-      } catch (e) {}
-    })();
-  `;
+// Applies a saved light or dark choice before the first paint, so there is no flash.
+const themeScript = `(function(){try{var t=localStorage.getItem('theme');if(t==='light'||t==='dark'){document.documentElement.dataset.theme=t;var c=t==='light'?'#f7f7f7':'#0a0a0a';document.querySelectorAll('meta[name="theme-color"]').forEach(function(m){m.dataset.original=m.content;m.content=c})}}catch(e){}})();`;
 
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" className={`${ui.variable} ${code.variable}`} suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
-      <body className={`${inter.variable} ${manrope.variable} ${geist.variable} font-sans antialiased`}>
-        <ThemeProvider>
-          <SavedFontsProvider>
-            {children}
-            <Analytics />
-          </SavedFontsProvider>
-        </ThemeProvider>
+      <body>
+        <AppShell>{children}</AppShell>
+        {/* Vercel serves the analytics script, so it only loads on Vercel deployments. */}
+        {process.env.VERCEL ? <Analytics /> : null}
       </body>
     </html>
   );
