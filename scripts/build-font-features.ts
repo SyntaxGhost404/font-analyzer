@@ -1,177 +1,196 @@
 /**
- * Build Font Features Database
- * 
- * Downloads all ~1,700 Google Fonts, extracts 15-dimension visual feature vectors,
- * and saves them to public/data/font-features.json for runtime similarity matching.
- * 
- * Usage:
- *   1. Get a free Google Fonts API key from https://console.cloud.google.com
- *   2. Run:  GOOGLE_FONTS_API_KEY=your_key npx tsx scripts/build-font-features.ts
- *      Or on Windows PowerShell:
- *        $env:GOOGLE_FONTS_API_KEY="your_key"; npx tsx scripts/build-font-features.ts
- * 
- * This takes ~30-60 minutes (downloads each font sequentially with delays).
- * Output: public/data/font-features.json (~250KB)
+ * Builds data/font-features.json, the Google Fonts database used to suggest
+ * free alternatives.
+ *
+ * For every Latin family on Google Fonts it downloads the regular style and
+ * measures it with lib/server/fonts/features.ts, the same code that measures
+ * fonts found on websites. No API key is needed.
+ *
+ *   npm run build:features              adds families missing from the database
+ *   npm run build:features -- --fresh   measures every family again
+ *   npm run build:features -- --limit 50
+ *
+ * Progress is saved, so an interrupted run continues where it stopped.
  */
 
-import opentype from 'opentype.js';
-import { extractFeatures, FontFeatureEntry } from '../app/lib/font-features';
-import * as fs from 'fs';
-import * as path from 'path';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as fontkit from 'fontkit';
+import { extractFeatures, FEATURE_KEYS, FEATURE_VERSION } from '../lib/server/fonts/features';
 
-const API_KEY = process.env.GOOGLE_FONTS_API_KEY;
-if (!API_KEY) {
-  console.error('Error: Set GOOGLE_FONTS_API_KEY environment variable');
-  console.error('Get a free key at: https://console.cloud.google.com');
-  console.error('Then run: $env:GOOGLE_FONTS_API_KEY="your_key"; npx tsx scripts/build-font-features.ts');
-  process.exit(1);
-}
+const METADATA_URL = 'https://fonts.google.com/metadata/fonts';
+const CSS_URL = 'https://fonts.googleapis.com/css2';
+const ROOT = path.resolve(__dirname, '..');
+const OUTPUT = path.join(ROOT, 'data', 'font-features.json');
+const PROGRESS = path.join(ROOT, 'data', '.font-features-progress.json');
+const CONCURRENCY = 8;
 
-const API_URL = `https://www.googleapis.com/webfonts/v1/webfonts?key=${API_KEY}&sort=popularity`;
-const OUTPUT_DIR = path.join(__dirname, '..', 'public', 'data');
-const OUTPUT_FILE = path.join(OUTPUT_DIR, 'font-features.json');
-const PROGRESS_FILE = path.join(OUTPUT_DIR, 'font-features-progress.json');
-const DELAY_MS = 80; // Delay between font downloads to be respectful
-
-interface GoogleFont {
+interface FamilyMetadata {
   family: string;
-  variants: string[];
-  subsets: string[];
   category: string;
-  files: Record<string, string>;
+  stroke: string | null;
+  classifications: string[];
+  subsets: string[];
+  fonts: Record<string, unknown>;
+  popularity: number;
+  primaryScript: string;
+  colorCapabilities: string[];
+  isBrandFont: boolean;
 }
 
-interface GoogleFontsResponse {
-  items: GoogleFont[];
+interface Entry {
+  /** Family name. */
+  f: string;
+  /** Category. */
+  c: string;
+  /** Stroke class from Google Fonts, e.g. "Slab Serif". */
+  s?: string;
+  /** Primary script when it is not Latin, e.g. "Jpan". */
+  ps?: string;
+  /** Popularity rank, 1 is the most used. */
+  p: number;
+  /** Feature vector, see FEATURE_KEYS. */
+  v: number[];
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
+const CATEGORY: Record<string, string> = {
+  'Sans Serif': 'sans-serif',
+  Serif: 'serif',
+  Display: 'display',
+  Handwriting: 'handwriting',
+  Monospace: 'monospace',
+};
+
+function argValue(name: string): string | undefined {
+  const index = process.argv.indexOf(name);
+  return index >= 0 ? process.argv[index + 1] : undefined;
 }
 
-async function fetchFontList(): Promise<GoogleFont[]> {
-  console.log('Fetching Google Fonts list...');
-  const response = await fetch(API_URL);
-  if (!response.ok) {
-    throw new Error(`Google Fonts API error: ${response.status} ${response.statusText}`);
+function pickStyle(fonts: Record<string, unknown>): { weight: number; italic: boolean } | null {
+  const styles = Object.keys(fonts);
+  const upright = styles.filter((s) => !s.endsWith('i')).map(Number).filter(Number.isFinite);
+  if (upright.length > 0) {
+    upright.sort((a, b) => Math.abs(a - 400) - Math.abs(b - 400) || a - b);
+    return { weight: upright[0]!, italic: false };
   }
-  const data: GoogleFontsResponse = await response.json();
-  console.log(`Found ${data.items.length} fonts`);
-  return data.items;
+  const italic = styles.filter((s) => s.endsWith('i')).map((s) => Number(s.slice(0, -1))).filter(Number.isFinite);
+  if (italic.length > 0) {
+    italic.sort((a, b) => Math.abs(a - 400) - Math.abs(b - 400));
+    return { weight: italic[0]!, italic: true };
+  }
+  return null;
 }
 
-async function downloadFont(url: string): Promise<ArrayBuffer | null> {
-  try {
-    // Google Fonts API returns http:// URLs, convert to https://
-    const secureUrl = url.replace('http://', 'https://');
-    const response = await fetch(secureUrl, {
-      headers: { 'User-Agent': 'FontFeatureBuilder/1.0' },
-    });
-    if (!response.ok) return null;
-    return await response.arrayBuffer();
-  } catch {
-    return null;
+async function fetchWithRetry(url: string, attempts = 3): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+      if (response.ok) return response;
+      if (response.status === 400 || response.status === 404) return response;
+      lastError = new Error(`HTTP ${response.status}`);
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
   }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
-function extractFeaturesFromFont(buffer: ArrayBuffer): ReturnType<typeof extractFeatures> | null {
-  try {
-    const font = opentype.parse(buffer);
-    return extractFeatures(font);
-  } catch {
-    return null;
-  }
+async function measure(meta: FamilyMetadata): Promise<Entry | string> {
+  const style = pickStyle(meta.fonts);
+  if (!style) return 'no styles';
+  const family = encodeURIComponent(meta.family).replace(/%20/g, '+');
+  const spec = style.italic ? `ital,wght@1,${style.weight}` : `wght@${style.weight}`;
+  // Without a browser User-Agent the API answers with complete TrueType files.
+  const css = await (await fetchWithRetry(`${CSS_URL}?family=${family}:${spec}`)).text();
+  const url = css.match(/url\((https:[^)]+)\)/)?.[1];
+  if (!url) return 'no file in CSS';
+  const buffer = Buffer.from(await (await fetchWithRetry(url)).arrayBuffer());
+  const font = fontkit.create(buffer);
+  if ('fonts' in font) return 'collection';
+  const vector = extractFeatures(font);
+  if (!vector) return 'missing Latin letters';
+  const entry: Entry = { f: meta.family, c: CATEGORY[meta.category] ?? meta.category.toLowerCase(), p: meta.popularity, v: vector };
+  if (meta.stroke) entry.s = meta.stroke;
+  if (meta.primaryScript && meta.primaryScript !== 'Latn') entry.ps = meta.primaryScript;
+  return entry;
 }
 
 async function main() {
-  // Create output directory
-  fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+  const limit = Number(argValue('--limit') ?? Infinity);
+  console.log('Fetching the Google Fonts family list');
+  const raw = await (await fetchWithRetry(METADATA_URL)).text();
+  const metadata = JSON.parse(raw.replace(/^\)\]\}'\s*/, '')) as { familyMetadataList: FamilyMetadata[] };
 
-  // Fetch the font list
-  const fonts = await fetchFontList();
+  const families = metadata.familyMetadataList
+    .filter((f) => f.subsets.includes('latin'))
+    .filter((f) => !f.classifications.includes('Symbols'))
+    .filter((f) => f.colorCapabilities.length === 0)
+    // Brand families are mostly Noto script variants that share Latin letters with Noto Sans and Noto Serif.
+    .filter((f) => !f.isBrandFont || /^Noto (?:Sans|Serif)(?: Display| Mono)?$/.test(f.family))
+    .sort((a, b) => a.popularity - b.popularity)
+    .slice(0, limit);
 
-  // Load progress if resuming
-  let results: FontFeatureEntry[] = [];
-  const processed = new Set<string>();
-  if (fs.existsSync(PROGRESS_FILE)) {
-    try {
-      results = JSON.parse(fs.readFileSync(PROGRESS_FILE, 'utf-8'));
-      for (const r of results) processed.add(r.family);
-      console.log(`Resuming from progress file: ${results.length} fonts already processed`);
-    } catch {
-      console.log('Could not load progress file, starting fresh');
+  const done = new Map<string, Entry>();
+  const fresh = process.argv.includes('--fresh');
+  if (!fresh && fs.existsSync(PROGRESS)) {
+    for (const entry of JSON.parse(fs.readFileSync(PROGRESS, 'utf8')) as Entry[]) done.set(entry.f, entry);
+    console.log(`Continuing: ${done.size} families already measured`);
+  } else if (!fresh && fs.existsSync(OUTPUT)) {
+    // Reuse the existing database when it was built by the same feature code.
+    const existing = JSON.parse(fs.readFileSync(OUTPUT, 'utf8')) as { version?: number; fonts?: Entry[] };
+    if (existing.version === FEATURE_VERSION && Array.isArray(existing.fonts)) {
+      for (const entry of existing.fonts) done.set(entry.f, entry);
+      console.log(`Reusing ${done.size} families from the current database. Pass --fresh to measure everything again.`);
     }
   }
 
-  const total = fonts.length;
-  let succeeded = results.length;
-  let failed = 0;
+  const queue = families.filter((f) => !done.has(f.family));
+  const skipped: string[] = [];
+  let finished = 0;
+  const save = () => fs.writeFileSync(PROGRESS, JSON.stringify([...done.values()]));
 
-  for (let i = 0; i < total; i++) {
-    const font = fonts[i];
-
-    // Skip if already processed
-    if (processed.has(font.family)) continue;
-
-    // Get the regular variant URL (preferred), or first available
-    const fileUrl = font.files?.['regular'] || font.files?.['400'] || Object.values(font.files || {})[0];
-    if (!fileUrl) {
-      console.log(`  [${i + 1}/${total}] SKIP ${font.family} — no file URL`);
-      failed++;
-      continue;
+  async function worker() {
+    for (;;) {
+      const meta = queue.shift();
+      if (!meta) return;
+      try {
+        const result = await measure(meta);
+        if (typeof result === 'string') skipped.push(`${meta.family}: ${result}`);
+        else done.set(meta.family, result);
+      } catch (error) {
+        skipped.push(`${meta.family}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      finished += 1;
+      if (finished % 50 === 0) {
+        save();
+        console.log(`${finished} of ${finished + queue.length} measured`);
+      }
     }
-
-    process.stdout.write(`  [${i + 1}/${total}] ${font.family}... `);
-
-    const buffer = await downloadFont(fileUrl);
-    if (!buffer) {
-      console.log('DOWNLOAD FAILED');
-      failed++;
-      await sleep(DELAY_MS);
-      continue;
-    }
-
-    const features = extractFeaturesFromFont(buffer);
-    if (!features) {
-      console.log('PARSE FAILED');
-      failed++;
-      await sleep(DELAY_MS);
-      continue;
-    }
-
-    results.push({
-      family: font.family,
-      category: font.category,
-      features,
-    });
-    succeeded++;
-    console.log('OK');
-
-    // Save progress every 50 fonts
-    if (succeeded % 50 === 0) {
-      fs.writeFileSync(PROGRESS_FILE, JSON.stringify(results));
-      console.log(`  --- Progress saved: ${succeeded} fonts ---`);
-    }
-
-    await sleep(DELAY_MS);
   }
 
-  // Write final output (compact JSON)
-  fs.writeFileSync(OUTPUT_FILE, JSON.stringify(results));
+  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
 
-  // Clean up progress file
-  if (fs.existsSync(PROGRESS_FILE)) {
-    fs.unlinkSync(PROGRESS_FILE);
-  }
+  const order = new Map(families.map((f, i) => [f.family, i]));
+  const fonts = [...done.values()].filter((e) => order.has(e.f)).sort((a, b) => order.get(a.f)! - order.get(b.f)!);
+  const output = {
+    version: FEATURE_VERSION,
+    source: 'Google Fonts',
+    generatedAt: new Date().toISOString().slice(0, 10),
+    keys: FEATURE_KEYS,
+    fonts,
+  };
+  fs.mkdirSync(path.dirname(OUTPUT), { recursive: true });
+  fs.writeFileSync(OUTPUT, JSON.stringify(output));
+  if (fs.existsSync(PROGRESS)) fs.unlinkSync(PROGRESS);
 
-  const sizeKB = Math.round(fs.statSync(OUTPUT_FILE).size / 1024);
-  console.log(`\nDone!`);
-  console.log(`  Succeeded: ${succeeded}`);
-  console.log(`  Failed: ${failed}`);
-  console.log(`  Output: ${OUTPUT_FILE} (${sizeKB} KB)`);
+  console.log(`Measured ${fonts.length} families, skipped ${skipped.length}`);
+  for (const line of skipped) console.log(`  skipped ${line}`);
+  console.log(`Wrote ${path.relative(ROOT, OUTPUT)} (${Math.round(fs.statSync(OUTPUT).size / 1024)} KB)`);
 }
 
-main().catch(err => {
-  console.error('Fatal error:', err);
+main().catch((error) => {
+  console.error(error);
   process.exit(1);
 });

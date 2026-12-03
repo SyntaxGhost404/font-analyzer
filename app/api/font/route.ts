@@ -1,46 +1,44 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { contentTypeFor, fetchFont } from '@/lib/server/fonts/load';
+import { errorResponse, fail, rateLimited, requestIdFrom, toPayload } from '@/lib/server/http';
 
-export async function GET(request: NextRequest) {
-    const url = request.nextUrl.searchParams.get('url');
-    const referer = request.nextUrl.searchParams.get('referer');
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
-    if (!url) {
-        return NextResponse.json({ error: 'URL is required' }, { status: 400 });
-    }
+const httpUrl = z
+  .string()
+  .max(4096)
+  .refine((value) => /^https?:\/\//i.test(value), 'Expected an http or https URL');
 
-    try {
-        const origin = referer ? new URL(referer).origin : undefined;
-        const response = await fetch(url, {
-            headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                'Accept': '*/*',
-                'Referer': referer || new URL(url).origin,
-                ...(origin ? { 'Origin': origin } : {})
-            }
-        });
+const Query = z.object({ u: httpUrl, r: httpUrl.optional() });
 
-        if (!response.ok) {
-            return NextResponse.json(
-                { error: `Failed to fetch font: ${response.status}` },
-                { status: response.status }
-            );
-        }
+/**
+ * Serves a font file found on a website so this app can preview it.
+ * Browsers block most cross-site font requests, so previews go through here.
+ * Only real font files pass; anything else is refused.
+ */
+export async function GET(request: Request) {
+  const requestId = requestIdFrom(request);
+  const limited = rateLimited('font', request, requestId);
+  if (limited) return limited;
 
-        const buffer = await response.arrayBuffer();
-        const contentType = response.headers.get('content-type') || 'font/woff2';
+  const params = Object.fromEntries(new URL(request.url).searchParams);
+  const parsed = Query.safeParse(params);
+  if (!parsed.success) return fail('BAD_REQUEST', requestId, { detail: 'Expected ?u=<font URL>&r=<page URL>' });
 
-        return new NextResponse(buffer, {
-            headers: {
-                'Content-Type': contentType,
-                'Cache-Control': 'public, max-age=31536000',
-                'Access-Control-Allow-Origin': '*'
-            }
-        });
-    } catch (error) {
-        console.error('Font proxy error:', error);
-        return NextResponse.json(
-            { error: 'Failed to fetch font' },
-            { status: 500 }
-        );
-    }
+  try {
+    const font = await fetchFont(parsed.data.u, parsed.data.r, request.signal);
+    return new Response(new Uint8Array(font.bytes), {
+      headers: {
+        'Content-Type': contentTypeFor(font.format),
+        'Content-Length': String(font.bytes.length),
+        'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'Content-Disposition': 'inline',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  } catch (error) {
+    return errorResponse(toPayload(error, requestId));
+  }
 }
